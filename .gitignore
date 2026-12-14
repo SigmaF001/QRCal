@@ -1,0 +1,10 @@
+.env
+backend/data/
+node_modules/
+__pycache__/
+.venv/
+frontend/dist/
+.DS_Store
+.superpowers/
+.impeccable/
+.claude/settings.local.json
