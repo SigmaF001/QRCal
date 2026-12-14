@@ -186,11 +186,11 @@
   flex: 1;
 }
 
-.btn-danger {
+.btn.btn-danger {
   background: var(--color-danger);
   color: #fff;
 }
 
-.btn-danger:hover:not(:disabled) {
+.btn.btn-danger:hover:not(:disabled) {
   background: #a31f1f;
 }

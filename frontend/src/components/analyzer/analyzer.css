@@ -67,12 +67,12 @@ label.btn {
   pointer-events: none;
 }
 
-.btn-small {
+.btn.btn-small {
   padding: 6px 14px;
   font-size: 0.9rem;
 }
 
-.btn-icon {
+.btn.btn-icon {
   padding: 8px;
   width: 38px;
   height: 38px;
