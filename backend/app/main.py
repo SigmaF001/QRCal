@@ -1,22 +1,43 @@
 """FastAPI application factory."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .analyzer import ClaudeFoodAnalyzer, FoodAnalyzer
 from .config import Settings, load_settings
+from .db import Repository
 from .errors import ApiError
+from .routes import analyze, history
+
+UNSAVED_TTL = timedelta(hours=24)
 
 
-def create_app(settings: Settings | None = None, analyzer=None) -> FastAPI:
+def purge_stale(repo: Repository, upload_dir) -> None:
+    for filename in repo.purge_unsaved(datetime.now(timezone.utc) - UNSAVED_TTL):
+        (upload_dir / filename).unlink(missing_ok=True)
+
+
+def create_app(settings: Settings | None = None, analyzer: FoodAnalyzer | None = None) -> FastAPI:
     settings = settings or load_settings()
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="QRCal API")
+    repo = Repository(settings.db_path)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        purge_stale(repo, settings.upload_dir)
+        yield
+
+    app = FastAPI(title="QRCal API", lifespan=lifespan)
     app.state.settings = settings
-    app.state.analyzer = analyzer
+    app.state.repo = repo
+    app.state.analyzer = analyzer or ClaudeFoodAnalyzer(settings)
 
     app.add_middleware(
         CORSMiddleware,
@@ -36,6 +57,8 @@ def create_app(settings: Settings | None = None, analyzer=None) -> FastAPI:
     async def health() -> dict:
         return {"status": "ok"}
 
+    app.include_router(analyze.router)
+    app.include_router(history.router)
     return app
 
 

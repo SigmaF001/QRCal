@@ -10,10 +10,47 @@ def settings(tmp_path) -> Settings:
     return Settings(db_path=tmp_path / "test.db", upload_dir=tmp_path / "uploads")
 
 
+class FakeAnalyzer:
+    def __init__(self, result):
+        self.result = result
+        self.calls = 0
+
+    async def analyze(self, image_jpeg: bytes):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
 @pytest.fixture
-def client(settings) -> TestClient:
-    with TestClient(create_app(settings)) as c:
-        yield c
+def make_client(settings):
+    clients = []
+
+    def _make(result=None) -> TestClient:
+        c = TestClient(create_app(settings, analyzer=FakeAnalyzer(result)))
+        c.__enter__()
+        clients.append(c)
+        return c
+
+    yield _make
+    for c in clients:
+        c.__exit__(None, None, None)
+
+
+@pytest.fixture
+def client(make_client) -> TestClient:
+    return make_client()
+
+
+@pytest.fixture
+def jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 150, 50)).save(buf, format="JPEG")
+    return buf.getvalue()
 
 
 @pytest.fixture
