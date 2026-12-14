@@ -1,7 +1,7 @@
 import { ImageIcon, RefreshCw, Trash2 } from 'lucide-react'
 import { ACCEPT, validateImageFile } from '../../utils/file'
 
-export default function ImagePreview({ src, onChange, onRemove, onError, disabled = false }) {
+export default function ImagePreview({ src, alt = "ภาพอาหารที่เลือก", onChange, onRemove, onError, disabled = false }) {
   if (!src) {
     return (
       <div className="preview preview-empty">
@@ -12,7 +12,7 @@ export default function ImagePreview({ src, onChange, onRemove, onError, disable
   }
   return (
     <div className="preview">
-      <img src={src} alt="ภาพอาหารที่เลือก" />
+      <img src={src} alt={alt} />
       {onChange && (
         <div className="preview-actions">
           <label className={`btn btn-ghost btn-small${disabled ? ' is-disabled' : ''}`}>
