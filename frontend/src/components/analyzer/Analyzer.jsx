@@ -2,6 +2,7 @@ import { Camera, Check, Download, LoaderCircle, RotateCcw, ScanSearch } from 'lu
 import { useEffect, useRef, useState } from 'react'
 import { analyzeImage, saveAnalysis } from '../../api/client'
 import Alert from '../Alert'
+import NutritionDetails from '../nutrition/NutritionDetails'
 import ImagePreview from './ImagePreview'
 import ResultSummary from './ResultSummary'
 import UploadDropzone from './UploadDropzone'
@@ -9,7 +10,7 @@ import './analyzer.css'
 
 const IDLE = { status: 'idle', file: null, previewUrl: null, record: null, error: null, saved: false }
 
-export default function Analyzer({ onSaved, renderDetails }) {
+export default function Analyzer({ onSaved }) {
   const [state, setState] = useState(IDLE)
   const [saving, setSaving] = useState(false)
   const previewRef = useRef(null)
@@ -114,7 +115,7 @@ export default function Analyzer({ onSaved, renderDetails }) {
 
       {state.error && <Alert>{state.error}</Alert>}
 
-      {hasResult && renderDetails?.(state.record)}
+      {hasResult && <NutritionDetails record={state.record} />}
 
       {hasResult && (
         <div className="analyzer-actions">
