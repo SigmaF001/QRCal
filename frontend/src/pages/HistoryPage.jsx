@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { deleteAnalysis, listHistory } from '../api/client'
 import Alert from '../components/Alert'
 import HistoryList from '../components/history/HistoryList'
+import Disclaimer from '../components/nutrition/Disclaimer'
 import './pages.css'
 
 export default function HistoryPage() {
@@ -45,6 +46,7 @@ export default function HistoryPage() {
       ) : (
         <HistoryList items={items} onDelete={handleDelete} />
       )}
+      {items?.length > 0 && <Disclaimer />}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import * as client from '../api/client'
@@ -63,4 +63,25 @@ test('new analysis resets to idle', async () => {
   expect(screen.queryByText('ข้าวกะเพราไก่ไข่ดาว')).not.toBeInTheDocument()
   expect(screen.queryByAltText('ภาพอาหารที่เลือก')).not.toBeInTheDocument()
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+})
+
+test('a save that finishes after a new photo is picked does not mark the new result saved', async () => {
+  let finishSave
+  client.saveAnalysis.mockReturnValue(new Promise((r) => (finishSave = r)))
+  client.analyzeImage.mockResolvedValueOnce(sample).mockResolvedValueOnce({ ...sample, id: 2, food_name_th: 'ส้มตำไทย' })
+  const onSaved = vi.fn()
+  render(<Analyzer onSaved={onSaved} />)
+
+  await pickFile()
+  await userEvent.click(screen.getByRole('button', { name: 'เริ่มวิเคราะห์' }))
+  await screen.findByText('ข้าวกะเพราไก่ไข่ดาว')
+  await userEvent.click(screen.getByRole('button', { name: 'บันทึกผล' }))
+
+  await pickFile()
+  await act(async () => finishSave({ ...sample, saved: true }))
+  expect(onSaved).toHaveBeenCalledWith({ ...sample, saved: true })
+
+  await userEvent.click(screen.getByRole('button', { name: 'เริ่มวิเคราะห์' }))
+  await screen.findByText('ส้มตำไทย')
+  expect(screen.getByRole('button', { name: 'บันทึกผล' })).toBeEnabled()
 })

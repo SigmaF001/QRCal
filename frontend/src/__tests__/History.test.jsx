@@ -17,7 +17,7 @@ test('recent history lists items with kcal and links to detail', () => {
   wrap(<RecentHistory items={items} />)
   expect(screen.getByText('ประวัติล่าสุด')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /ดูทั้งหมด/ })).toHaveAttribute('href', '/history')
-  expect(screen.getByText('180 kcal')).toBeInTheDocument()
+  expect(screen.getByText('≈ 180 kcal')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /ส้มตำไทย/ })).toHaveAttribute('href', '/history/2')
 })
 

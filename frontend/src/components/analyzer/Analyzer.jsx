@@ -41,20 +41,22 @@ export default function Analyzer({ onSaved }) {
     setState((s) => ({ ...s, status: 'analyzing', error: null }))
     try {
       const record = await analyzeImage(state.file)
-      setState((s) => ({ ...s, status: 'result', record }))
+      setState((s) => ({ ...s, status: 'result', record, saved: false }))
     } catch (err) {
       setState((s) => ({ ...s, status: 'error', error: err.message }))
     }
   }
 
   async function save() {
+    const id = state.record.id
     setSaving(true)
     try {
-      const record = await saveAnalysis(state.record.id)
-      setState((s) => ({ ...s, record, saved: true }))
+      const record = await saveAnalysis(id)
+      // The user may have moved on to another photo while the save was in flight.
+      setState((s) => (s.record?.id === id ? { ...s, record, saved: true } : s))
       onSaved?.(record)
     } catch (err) {
-      setState((s) => ({ ...s, error: err.message }))
+      setState((s) => (s.record?.id === id ? { ...s, error: err.message } : s))
     } finally {
       setSaving(false)
     }

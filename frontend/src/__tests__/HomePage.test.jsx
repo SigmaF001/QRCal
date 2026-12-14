@@ -19,7 +19,7 @@ test('home shows hero, analyzer, recent history (limit 3) and about card', async
   expect(screen.getByRole('heading', { level: 1, name: /วิเคราะห์โภชนาการอาหารด้วย AI/ })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'วิเคราะห์อาหารจากภาพ' })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'QRCal คืออะไร?' })).toBeInTheDocument()
-  expect(await screen.findByText('620 kcal')).toBeInTheDocument()
+  expect(await screen.findByText('≈ 620 kcal')).toBeInTheDocument()
   expect(client.listHistory).toHaveBeenCalledWith(3)
 })
 
