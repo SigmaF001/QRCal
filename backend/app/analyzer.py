@@ -5,6 +5,7 @@ import base64
 from typing import Protocol
 
 import anthropic
+from pydantic import ValidationError
 
 from .config import Settings
 from .errors import ApiError
@@ -30,6 +31,14 @@ using typical Thai recipes, cooking oil and sauces for that dish.
 These are estimates for general information, not medical advice."""
 
 USER_PROMPT = "วิเคราะห์อาหารในภาพนี้"
+
+# Structured-output schema. The request uses create() rather than parse() so that
+# stop_reason can be checked before the JSON is validated: parse() validates inside
+# the call and raises on refusals and truncated output.
+OUTPUT_SCHEMA = {
+    **{k: v for k, v in FoodAnalysis.model_json_schema().items() if k not in ("title", "description")},
+    "additionalProperties": False,
+}
 
 
 class FoodAnalyzer(Protocol):
@@ -64,13 +73,15 @@ class ClaudeFoodAnalyzer:
             },
         }
         try:
-            response = await self.client.beta.messages.parse(
+            response = await self.client.beta.messages.create(
                 model=self.settings.model,
                 max_tokens=16000,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": [image_block, {"type": "text", "text": USER_PROMPT}]}],
-                output_format=FoodAnalysis,
-                output_config={"effort": self.settings.effort},
+                output_config={
+                    "effort": self.settings.effort,
+                    "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
+                },
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             )
@@ -88,9 +99,13 @@ class ClaudeFoodAnalyzer:
 
         if response.stop_reason == "refusal":
             raise ApiError("ai_refused")
-        if response.parsed_output is None:
+        text = next((b.text for b in response.content if b.type == "text"), None)
+        if response.stop_reason != "end_turn" or text is None:
             raise ApiError("ai_error")
-        return _clamp(response.parsed_output)
+        try:
+            return _clamp(FoodAnalysis.model_validate_json(text))
+        except ValidationError:
+            raise ApiError("ai_error")
 
 
 if __name__ == "__main__":  # Smoke test: python -m app.analyzer path/to/food.jpg

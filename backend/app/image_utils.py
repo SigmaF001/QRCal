@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
 from .errors import ApiError
 
 MAX_EDGE = 1568
-ALLOWED_FORMATS = {"JPEG", "PNG"}
-# Refuse decompression bombs well before Pillow's own warning threshold.
-Image.MAX_IMAGE_PIXELS = 60_000_000
+# MPO is a JPEG with extra frames (iPhone HDR/depth, many Samsung photos); the first frame is used.
+ALLOWED_FORMATS = {"JPEG", "PNG", "MPO"}
+# Reject decompression bombs before decoding: 50 MP covers any phone camera.
+MAX_PIXELS = 50_000_000
+DECODE_ERRORS = (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError)
 
 
 def normalize_image(data: bytes, max_bytes: int) -> bytes:
@@ -22,10 +24,12 @@ def normalize_image(data: bytes, max_bytes: int) -> bytes:
         raise ApiError("file_too_large")
     try:
         img = Image.open(io.BytesIO(data))
-    except (UnidentifiedImageError, Image.DecompressionBombError):
+    except DECODE_ERRORS:  # includes UnidentifiedImageError and header truncation
         raise ApiError("invalid_image")
     if img.format not in ALLOWED_FORMATS:
         raise ApiError("unsupported_type")
+    if img.width * img.height > MAX_PIXELS:
+        raise ApiError("invalid_image")
     try:
         img.load()
         img = ImageOps.exif_transpose(img)
@@ -38,6 +42,6 @@ def normalize_image(data: bytes, max_bytes: int) -> bytes:
         img.thumbnail((MAX_EDGE, MAX_EDGE))
         out = io.BytesIO()
         img.save(out, format="JPEG", quality=85)
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+    except DECODE_ERRORS:
         raise ApiError("invalid_image")
     return out.getvalue()

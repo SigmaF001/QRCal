@@ -89,3 +89,9 @@ def test_startup_purges_stale_unsaved(make_client, sample, settings):
     old = repo.insert(sample, "stale.jpg", now=datetime.now(timezone.utc) - timedelta(hours=25))
     make_client(sample)
     assert repo.get(old) is None and not stale.exists()
+
+
+def test_header_truncated_jpeg_is_400_not_500(make_client, sample, jpeg):
+    client = make_client(sample)
+    r = _upload(client, jpeg[:60])
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "invalid_image"

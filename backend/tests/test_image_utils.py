@@ -81,3 +81,30 @@ def test_transparent_png_flattened_on_white():
     data = _encode(Image.new("RGBA", (20, 20), (0, 0, 0, 0)), "PNG")
     r, g, b = _open(normalize_image(data, MAX)).getpixel((10, 10))
     assert min(r, g, b) > 240
+
+
+def test_header_truncated_jpeg_rejected():
+    data = make_jpeg(300, 300, orientation=1)
+    for cut in (30, 60, 120):
+        with pytest.raises(ApiError) as e:
+            normalize_image(data[:cut], MAX)
+        assert e.value.code == "invalid_image"
+
+
+def test_mpo_multi_picture_jpeg_accepted():
+    first = Image.new("RGB", (300, 200), (200, 100, 50))
+    buf = io.BytesIO()
+    first.save(buf, format="MPO", save_all=True, append_images=[Image.new("RGB", (300, 200))])
+    assert Image.open(io.BytesIO(buf.getvalue())).format == "MPO"
+    img = _open(normalize_image(buf.getvalue(), MAX))
+    assert img.format == "JPEG" and img.size == (300, 200)
+
+
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
+def test_huge_pixel_count_rejected_before_decoding():
+    # 10000x10000 single-colour PNG: tiny file, 100M pixels once decoded.
+    data = _encode(Image.new("L", (10000, 10000)), "PNG", optimize=True)
+    assert len(data) < MAX
+    with pytest.raises(ApiError) as e:
+        normalize_image(data, MAX)
+    assert e.value.code == "invalid_image"
