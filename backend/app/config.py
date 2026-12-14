@@ -18,6 +18,7 @@ class Settings:
     clip_variant: str = ""  # "" = full precision, or "quantized" for a ~150 MB model
     cors_origins: list[str] = field(default_factory=lambda: ["http://localhost:5173"])
     max_upload_bytes: int = 10 * 1024 * 1024
+    static_dir: Path | None = None  # built frontend (frontend/dist) to serve, for single-service deploys
 
 
 def load_settings() -> Settings:
@@ -30,4 +31,5 @@ def load_settings() -> Settings:
         clip_repo=os.getenv("QRCAL_CLIP_REPO", "Xenova/clip-vit-base-patch16"),
         clip_variant=os.getenv("QRCAL_CLIP_VARIANT", ""),
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
+        static_dir=Path(static) if (static := os.getenv("QRCAL_STATIC_DIR")) else None,
     )

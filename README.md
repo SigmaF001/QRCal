@@ -1,3 +1,14 @@
+---
+title: QRCal
+emoji: 🥗
+colorFrom: green
+colorTo: yellow
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: AI วิเคราะห์ภาพอาหาร ประเมินแคลอรีและสารอาหาร
+---
+
 # QRCal – AI Food Nutrition Analyzer
 
 เว็บไซต์วิเคราะห์ภาพถ่ายอาหารด้วย AI: ระบุชื่ออาหาร แคลอรี โปรตีน คาร์โบไฮเดรต และไขมัน (ต่อ 1 ที่มาตรฐาน)
@@ -55,6 +66,37 @@ cd frontend && npm test && npm run build
 | `QRCAL_DB_PATH` | `backend/data/qrcal.db` | ไฟล์ SQLite |
 | `QRCAL_UPLOAD_DIR` | `backend/data/uploads` | โฟลเดอร์เก็บรูป |
 | `QRCAL_CORS_ORIGINS` | `http://localhost:5173` | origin ที่อนุญาต (คั่นด้วย comma) |
+| `QRCAL_STATIC_DIR` | (ว่าง) | โฟลเดอร์ frontend ที่ build แล้ว — ถ้าตั้งไว้ backend จะเสิร์ฟหน้าเว็บด้วย (ใช้ใน Docker) |
+
+## Deploy ฟรีบน Hugging Face Spaces (Docker)
+
+ไฟล์ [`Dockerfile`](Dockerfile) รวม frontend + backend เป็นบริการเดียวบนพอร์ต 7860 และดาวน์โหลดโมเดลไว้ตั้งแต่ตอน build
+(หัวไฟล์ README นี้คือค่าตั้งของ Space: `sdk: docker`, `app_port: 7860`)
+
+1. สมัคร/ล็อกอิน <https://huggingface.co> แล้วไปที่ **New Space** → ตั้งชื่อ → เลือก **Docker** → template **Blank** → ฮาร์ดแวร์ **CPU basic (free)** → **Create Space**
+2. สร้าง access token ที่ *Settings → Access Tokens* (สิทธิ์ **Write**) — ใช้เป็นรหัสผ่านตอน `git push`
+3. push โค้ดขึ้น Space ด้วยสคริปต์ (แทน `<user>/<space>` ด้วยของคุณ — ใส่ username และใช้ token เป็นรหัสผ่าน):
+
+   ```bash
+   scripts/deploy-hf-space.sh <user>/<space>
+   ```
+
+   สคริปต์จะส่งโค้ดที่ commit แล้วเป็น commit เดียว โดยตัดไฟล์รูปใน `docs/` ออก
+   (Hugging Face ไม่รับ `git push` ที่มีไฟล์ไบนารีตรงๆ และหน้าเว็บไม่ได้ใช้ไฟล์เหล่านั้น)
+
+4. รอ build ~5–10 นาที (ดูที่แท็บ *Logs*) แล้วเปิด `https://<user>-<space>.hf.space`
+
+ทดสอบ image บนเครื่องตัวเองก่อนได้:
+
+```bash
+docker build -t qrcal .
+docker run --rm -p 7860:7860 qrcal   # เปิด http://localhost:7860
+```
+
+ข้อควรรู้ของแพ็กเกจฟรี:
+- **ประวัติและรูปจะหายเมื่อ Space รีสตาร์ท/build ใหม่** (เก็บใน `/tmp` เพราะไม่มีดิสก์ถาวร)
+- **ทุกคนที่เปิดลิงก์เห็นและลบประวัติเดียวกัน** เพราะยังไม่มีระบบล็อกอิน — ถ้าไม่อยากให้คนนอกเข้า ตั้ง Space เป็น *Private*
+- Space ที่ไม่มีคนใช้ ~48 ชม. จะหลับ การเปิดครั้งถัดไปต้องรอปลุกประมาณ 1 นาที
 
 ## หมายเหตุด้านความปลอดภัยและข้อจำกัด
 

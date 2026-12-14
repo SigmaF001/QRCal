@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .analyzer import FoodAnalyzer, ZeroShotFoodAnalyzer
 from .clip_model import ClipModel
@@ -68,7 +68,24 @@ def create_app(settings: Settings | None = None, analyzer: FoodAnalyzer | None =
 
     app.include_router(analyze.router)
     app.include_router(history.router)
+    if settings.static_dir:
+        mount_frontend(app, settings.static_dir)
     return app
+
+
+def mount_frontend(app: FastAPI, static_dir) -> None:
+    """Serve the built React app; unknown non-API paths get index.html (client-side routing)."""
+    root = static_dir.resolve()
+    index = root / "index.html"
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def frontend(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise ApiError("not_found")
+        candidate = (root / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(root):
+            return FileResponse(candidate)
+        return FileResponse(index)
 
 
 app = create_app()
