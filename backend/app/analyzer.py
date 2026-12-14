@@ -1,121 +1,109 @@
-"""Food recognition and nutrition estimation with Claude vision."""
+"""Food recognition by zero-shot CLIP classification against the food catalog."""
 from __future__ import annotations
 
-import base64
-from typing import Protocol
+import asyncio
+import logging
+import threading
+from typing import Protocol, Sequence
 
-import anthropic
-from pydantic import ValidationError
+import numpy as np
 
-from .config import Settings
 from .errors import ApiError
+from .food_catalog import NON_FOOD_PROMPTS, FoodItem
 from .schemas import FoodAnalysis
 
-SYSTEM_PROMPT = """\
-You are a nutrition analyst for QRCal, a Thai food nutrition app. You receive one photo.
+log = logging.getLogger(__name__)
 
-1. Decide whether the photo shows food or a drink meant to be consumed. If it does not \
-(a person, an animal, a screenshot, an empty plate, an object), set is_food to false, \
-put empty strings in the text fields and 0 in every number.
-2. Otherwise identify the main dish. Set food_name_th to the name Thai people use for \
-the dish (for example "ข้าวกะเพราไก่ไข่ดาว", "ส้มตำไทย", "ข้าวมันไก่"), and food_name_en \
-to a short English name. If several dishes are shown, name the main one and include \
-the others in the estimate.
-3. Estimate the portion visible in the photo from the size of the plate, bowl or \
-packaging. portion_description_th is a short Thai description such as "1 จาน", \
-"1 ชาม" or "1 แก้ว"; portion_grams is the estimated total weight in grams.
-4. Estimate calories_kcal, protein_g, carbs_g and fat_g for the whole visible portion, \
-using typical Thai recipes, cooking oil and sauces for that dish.
-5. confidence is how sure you are about which dish it is, from 0 to 1.
+# CLIP's learned temperature (logit scale) for ViT-B/16.
+LOGIT_SCALE = 100.0
 
-These are estimates for general information, not medical advice."""
-
-USER_PROMPT = "วิเคราะห์อาหารในภาพนี้"
-
-# Structured-output schema. The request uses create() rather than parse() so that
-# stop_reason can be checked before the JSON is validated: parse() validates inside
-# the call and raises on refusals and truncated output.
-OUTPUT_SCHEMA = {
-    **{k: v for k, v in FoodAnalysis.model_json_schema().items() if k not in ("title", "description")},
-    "additionalProperties": False,
-}
+NOT_FOOD = FoodAnalysis(
+    is_food=False, food_name_th="", food_name_en="", confidence=0.0, portion_description_th="",
+    portion_grams=0, calories_kcal=0, protein_g=0, carbs_g=0, fat_g=0,
+)
 
 
 class FoodAnalyzer(Protocol):
     async def analyze(self, image_jpeg: bytes) -> FoodAnalysis: ...
 
 
-def _clamp(a: FoodAnalysis) -> FoodAnalysis:
-    return a.model_copy(
-        update={
-            "confidence": min(1.0, max(0.0, a.confidence)),
-            "portion_grams": max(0, a.portion_grams),
-            "calories_kcal": max(0.0, a.calories_kcal),
-            "protein_g": max(0.0, a.protein_g),
-            "carbs_g": max(0.0, a.carbs_g),
-            "fat_g": max(0.0, a.fat_g),
-        }
-    )
+class Embedder(Protocol):
+    def load(self) -> None: ...
+    def embed_texts(self, prompts: list[str]) -> np.ndarray: ...
+    def embed_image(self, image_jpeg: bytes) -> np.ndarray: ...
 
 
-class ClaudeFoodAnalyzer:
-    def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic | None = None):
-        self.settings = settings
-        self.client = client or anthropic.AsyncAnthropic(timeout=60.0)
+# Several phrasings per dish, averaged ("prompt ensembling"): steadier than one prompt.
+PROMPT_TEMPLATES: tuple[str, ...] = (
+    "a photo of {}, a type of food",
+    "a close-up photo of {}",
+    "a photo of a serving of {}",
+    "a food photo of {} at a Thai restaurant",
+)
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+class ZeroShotFoodAnalyzer:
+    def __init__(self, embedder: Embedder, foods: Sequence[FoodItem]):
+        self.embedder = embedder
+        self.foods = tuple(foods)
+        self._text_embeds: np.ndarray | None = None
+        self._lock = threading.Lock()
+
+    def _ensure_ready(self) -> np.ndarray:
+        with self._lock:
+            if self._text_embeds is None:
+                self.embedder.load()
+                k = len(PROMPT_TEMPLATES)
+                prompts = [t.format(f.prompt) for f in self.foods for t in PROMPT_TEMPLATES]
+                embeds = self.embedder.embed_texts(prompts + list(NON_FOOD_PROMPTS))
+                food = _unit(embeds[: len(prompts)].reshape(len(self.foods), k, -1).mean(axis=1))
+                self._text_embeds = np.vstack([food, embeds[len(prompts):]])
+            return self._text_embeds
+
+    async def analyze_ready(self) -> None:
+        """Load the model and label embeddings (call at startup to avoid a slow first request)."""
+        try:
+            await asyncio.to_thread(self._ensure_ready)
+        except Exception:
+            log.exception("Could not load the food recognition model")
+            raise ApiError("ai_unavailable")
+
+    def _classify(self, image_jpeg: bytes) -> FoodAnalysis:
+        text = self._ensure_ready()
+        logits = LOGIT_SCALE * (text @ self.embedder.embed_image(image_jpeg))
+        probs = np.exp(logits - logits.max())
+        probs /= probs.sum()
+
+        n = len(self.foods)
+        best = int(np.argmax(probs))
+        food_mass = float(probs[:n].sum())
+        if best >= n:
+            return NOT_FOOD
+        item = self.foods[best]
+        return FoodAnalysis(
+            is_food=True,
+            food_name_th=item.name_th,
+            food_name_en=item.name_en,
+            confidence=float(probs[best]) / food_mass,
+            portion_description_th=item.portion_description_th,
+            portion_grams=item.portion_grams,
+            calories_kcal=item.calories_kcal,
+            protein_g=item.protein_g,
+            carbs_g=item.carbs_g,
+            fat_g=item.fat_g,
+        )
 
     async def analyze(self, image_jpeg: bytes) -> FoodAnalysis:
-        image_block = {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": "image/jpeg",
-                "data": base64.standard_b64encode(image_jpeg).decode("ascii"),
-            },
-        }
+        if self._text_embeds is None:
+            await self.analyze_ready()
         try:
-            response = await self.client.beta.messages.create(
-                model=self.settings.model,
-                max_tokens=16000,
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": [image_block, {"type": "text", "text": USER_PROMPT}]}],
-                output_config={
-                    "effort": self.settings.effort,
-                    "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
-                },
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-            raise ApiError("ai_not_configured")
-        except anthropic.APITimeoutError:
-            raise ApiError("ai_timeout")
-        except (anthropic.APIStatusError, anthropic.APIConnectionError):
-            raise ApiError("ai_error")
-        except TypeError as e:
-            # The SDK raises TypeError at request time when no credentials resolve.
-            if "authentication" in str(e).lower():
-                raise ApiError("ai_not_configured")
+            return await asyncio.to_thread(self._classify, image_jpeg)
+        except ApiError:
             raise
-
-        if response.stop_reason == "refusal":
-            raise ApiError("ai_refused")
-        text = next((b.text for b in response.content if b.type == "text"), None)
-        if response.stop_reason != "end_turn" or text is None:
+        except Exception:
+            log.exception("Food recognition failed")
             raise ApiError("ai_error")
-        try:
-            return _clamp(FoodAnalysis.model_validate_json(text))
-        except ValidationError:
-            raise ApiError("ai_error")
-
-
-if __name__ == "__main__":  # Smoke test: python -m app.analyzer path/to/food.jpg
-    import asyncio
-    import sys
-    from pathlib import Path
-
-    from .config import load_settings
-    from .image_utils import normalize_image
-
-    s = load_settings()
-    data = normalize_image(Path(sys.argv[1]).read_bytes(), s.max_upload_bytes)
-    print(asyncio.run(ClaudeFoodAnalyzer(s).analyze(data)).model_dump_json(indent=2))

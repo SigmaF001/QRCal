@@ -38,9 +38,9 @@ def test_not_food_returns_422_and_stores_nothing(make_client, sample, jpeg, sett
 
 
 def test_analyzer_error_passthrough(make_client, jpeg):
-    client = make_client(ApiError("ai_timeout"))
+    client = make_client(ApiError("ai_unavailable"))
     r = _upload(client, jpeg)
-    assert r.status_code == 504 and r.json()["detail"]["code"] == "ai_timeout"
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "ai_unavailable"
 
 
 def test_invalid_file_400_without_calling_ai(make_client, sample):

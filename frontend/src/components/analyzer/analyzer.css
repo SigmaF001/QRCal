@@ -190,6 +190,22 @@ label.btn {
   font-weight: 500;
 }
 
+.low-confidence {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  font-size: 0.85rem;
+  color: #9a6700;
+  background: #fff8e1;
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+.low-confidence svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
 .divider {
   width: 100%;
   border: none;

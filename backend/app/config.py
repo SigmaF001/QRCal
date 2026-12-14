@@ -14,8 +14,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 class Settings:
     db_path: Path
     upload_dir: Path
-    model: str = "claude-opus-5-5"
-    effort: str = "medium"
+    clip_repo: str = "Xenova/clip-vit-base-patch16"
+    clip_variant: str = ""  # "" = full precision, or "quantized" for a ~150 MB model
     cors_origins: list[str] = field(default_factory=lambda: ["http://localhost:5173"])
     max_upload_bytes: int = 10 * 1024 * 1024
 
@@ -27,7 +27,7 @@ def load_settings() -> Settings:
     return Settings(
         db_path=Path(os.getenv("QRCAL_DB_PATH", data_dir / "qrcal.db")),
         upload_dir=Path(os.getenv("QRCAL_UPLOAD_DIR", data_dir / "uploads")),
-        model=os.getenv("QRCAL_MODEL", "claude-opus-5-5"),
-        effort=os.getenv("QRCAL_EFFORT", "medium"),
+        clip_repo=os.getenv("QRCAL_CLIP_REPO", "Xenova/clip-vit-base-patch16"),
+        clip_variant=os.getenv("QRCAL_CLIP_VARIANT", ""),
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
     )

@@ -1,6 +1,7 @@
 """FastAPI application factory."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -8,9 +9,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .analyzer import ClaudeFoodAnalyzer, FoodAnalyzer
+from .analyzer import FoodAnalyzer, ZeroShotFoodAnalyzer
+from .clip_model import ClipModel
 from .config import Settings, load_settings
 from .db import Repository
+from .food_catalog import FOODS
 from .errors import ApiError
 from .routes import analyze, history
 
@@ -30,14 +33,20 @@ def create_app(settings: Settings | None = None, analyzer: FoodAnalyzer | None =
     repo = Repository(settings.db_path)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(app: FastAPI):
         purge_stale(repo, settings.upload_dir)
+        warm_up = getattr(app.state.analyzer, "analyze_ready", None)
+        task = asyncio.create_task(warm_up()) if warm_up else None  # load the model in the background
         yield
+        if task and not task.done():
+            task.cancel()
 
     app = FastAPI(title="QRCal API", lifespan=lifespan)
     app.state.settings = settings
     app.state.repo = repo
-    app.state.analyzer = analyzer or ClaudeFoodAnalyzer(settings)
+    app.state.analyzer = analyzer or ZeroShotFoodAnalyzer(
+        ClipModel(settings.clip_repo, settings.clip_variant), FOODS
+    )
 
     app.add_middleware(
         CORSMiddleware,

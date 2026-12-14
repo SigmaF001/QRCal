@@ -1,10 +1,13 @@
 # QRCal – AI Food Nutrition Analyzer
 
-เว็บไซต์วิเคราะห์ภาพถ่ายอาหารด้วย AI: ระบุชื่ออาหาร ปริมาณโดยประมาณ แคลอรี โปรตีน คาร์โบไฮเดรต และไขมัน
-แสดงผลเป็น Dashboard พร้อมกราฟสัดส่วนสารอาหาร และบันทึก/ดู/ลบประวัติได้
+เว็บไซต์วิเคราะห์ภาพถ่ายอาหารด้วย AI: ระบุชื่ออาหาร แคลอรี โปรตีน คาร์โบไฮเดรต และไขมัน (ต่อ 1 ที่มาตรฐาน)
+แสดงผลเป็น Dashboard พร้อมกราฟสัดส่วนสารอาหาร และบันทึก/ดู/ลบประวัติได้ — **ใช้งานฟรี ไม่ต้องมี API key**
 
 - Frontend: React (Vite) + Chart.js — `frontend/`
-- Backend: FastAPI + SQLite + Claude Vision (Anthropic Python SDK) — `backend/`
+- Backend: FastAPI + SQLite — `backend/`
+- AI: [CLIP ViT-B/16](https://huggingface.co/Xenova/clip-vit-base-patch16) (open-source) รันบนเซิร์ฟเวอร์ด้วย ONNX Runtime (CPU)
+  จำแนกแบบ zero-shot เทียบกับรายการอาหารกว่า 50 เมนูใน [`backend/app/food_catalog.py`](backend/app/food_catalog.py)
+  แล้วดึงค่าโภชนาการต่อ 1 ที่มาตรฐานจากตารางเดียวกัน
 - เอกสาร: [requirements](docs/superpowers/specs/2026-12-14-qrcal-requirements.md) · [แผนการพัฒนา](docs/superpowers/plans/2026-12-14-qrcal-website.md) · [UI reference](docs/assets/ui-reference.png)
 
 ## ติดตั้งและรัน
@@ -18,25 +21,13 @@ cd backend
 python3.13 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
-```
-
-ตั้งค่า credentials ของ Claude อย่างใดอย่างหนึ่ง:
-
-```bash
-ant auth login   # or set ANTHROPIC_API_KEY in backend/.env
-```
-
-แล้วรัน:
-
-```bash
 .venv/bin/uvicorn app.main:app --reload --port 8000
 ```
 
-ทดสอบการเชื่อมต่อ AI กับรูปจริงหนึ่งรูป (มีค่าใช้จ่าย API เล็กน้อย):
+ครั้งแรกที่รัน backend จะดาวน์โหลดโมเดล CLIP จาก Hugging Face (~600 MB) มาเก็บใน `~/.cache/huggingface`
+ระหว่างนั้น `/api/analyze` จะตอบว่าโมเดลยังไม่พร้อม — รอสักครู่แล้วลองใหม่
 
-```bash
-.venv/bin/python -m app.analyzer path/to/food.jpg
-```
+> หมายเหตุ: PyTorch ไม่จำเป็น — ใช้ ONNX Runtime ซึ่งติดตั้งได้ทั้ง Mac (Intel/Apple Silicon), Windows และ Linux
 
 ### 2. Frontend (พอร์ต 5173)
 
@@ -59,16 +50,16 @@ cd frontend && npm test && npm run build
 
 | ตัวแปร | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | API key ของ Claude (ไม่ต้องใส่ถ้าใช้ `ant auth login`) |
-| `QRCAL_MODEL` | `claude-opus-5-5` | โมเดลที่ใช้วิเคราะห์ภาพ |
-| `QRCAL_EFFORT` | `medium` | ระดับ effort (`low` เร็วกว่า, `high` ละเอียดกว่า) |
+| `QRCAL_CLIP_REPO` | `Xenova/clip-vit-base-patch16` | repo ของโมเดล CLIP (ONNX) บน Hugging Face |
+| `QRCAL_CLIP_VARIANT` | (ว่าง = ความละเอียดเต็ม) | `quantized` = โมเดลเล็ก ~150 MB สำหรับเครื่อง RAM น้อย |
 | `QRCAL_DB_PATH` | `backend/data/qrcal.db` | ไฟล์ SQLite |
 | `QRCAL_UPLOAD_DIR` | `backend/data/uploads` | โฟลเดอร์เก็บรูป |
 | `QRCAL_CORS_ORIGINS` | `http://localhost:5173` | origin ที่อนุญาต (คั่นด้วย comma) |
 
 ## หมายเหตุด้านความปลอดภัยและข้อจำกัด
 
-- API key อยู่ที่ backend เท่านั้น (`backend/.env` อยู่ใน `.gitignore`) เบราว์เซอร์ไม่เคยเห็น key
+- ไม่มี API key ใดๆ — ภาพถูกวิเคราะห์บนเซิร์ฟเวอร์เอง ไม่ถูกส่งต่อให้บริการภายนอก
+- รู้จักเฉพาะเมนูใน `food_catalog.py` — เพิ่มเมนูได้โดยเพิ่มแถว (ชื่อ, คำอธิบายภาษาอังกฤษให้ CLIP, ค่าโภชนาการ)
 - ตรวจชนิดไฟล์จากเนื้อหาจริง ย่อรูปไม่เกิน 1568 px ก่อนส่งให้ AI
 - ผลที่ยังไม่กดบันทึกจะถูกลบอัตโนมัติเมื่อเกิน 24 ชั่วโมง (ตอนเริ่ม backend)
-- ค่าทางโภชนาการเป็นค่าประมาณจากภาพ ไม่ใช่คำแนะนำทางการแพทย์
+- ค่าทางโภชนาการเป็นค่าประมาณต่อ 1 ที่มาตรฐาน ไม่ได้วัดปริมาณจากภาพ และไม่ใช่คำแนะนำทางการแพทย์

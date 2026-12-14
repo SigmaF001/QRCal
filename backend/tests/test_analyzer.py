@@ -1,138 +1,118 @@
-"""Analyzer tests run the real anthropic SDK against a mocked HTTP transport."""
-import json
-
-import anthropic
-import httpx2
+import numpy as np
 import pytest
 
-from app.analyzer import ClaudeFoodAnalyzer
+from app.analyzer import PROMPT_TEMPLATES, ZeroShotFoodAnalyzer
 from app.errors import ApiError
+from app.food_catalog import NON_FOOD_PROMPTS, FoodItem
+
+FOODS = (
+    FoodItem("kaprao", "ข้าวกะเพราไก่ไข่ดาว", "Basil chicken with fried egg on rice", "kaprao", "1 จาน", 400, 620, 30, 70, 24),
+    FoodItem("somtam", "ส้มตำไทย", "Green papaya salad", "somtam", "1 จาน", 200, 120, 4, 22, 2),
+    FoodItem("water", "น้ำเปล่า", "Water", "water", "1 แก้ว", 250, 0, 0, 0, 0),
+)
 
 
-def message(content, stop_reason="end_turn"):
-    return {
-        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
-        "content": content, "stop_reason": stop_reason, "stop_sequence": None,
-        "usage": {"input_tokens": 1, "output_tokens": 1},
-    }
+class FakeEmbedder:
+    """Each prompt gets its own axis; the image vector is set per test."""
 
+    def __init__(self, fail_load=False):
+        self.fail_load = fail_load
+        self.prompts = []
+        self.image_vector = None
+        self.loads = 0
 
-def text(obj):
-    return [{"type": "text", "text": obj if isinstance(obj, str) else json.dumps(obj)}]
+    def load(self):
+        self.loads += 1
+        if self.fail_load:
+            raise OSError("model download failed")
 
+    def embed_texts(self, prompts):
+        self.prompts = list(prompts)
+        return np.eye(len(prompts), dtype=np.float32)
 
-class Transport:
-    """Records requests and replies with a fixed response or raises."""
+    def embed_image(self, image_jpeg):
+        return self.image_vector
 
-    def __init__(self):
-        self.requests = []
-        self.reply = None
-
-    def __call__(self, request):
-        self.requests.append(request)
-        if isinstance(self.reply, Exception):
-            raise self.reply
-        status, body = self.reply
-        return httpx2.Response(status, json=body)
-
-    @property
-    def body(self):
-        return json.loads(self.requests[-1].content)
+    def point_at(self, weights: dict):
+        v = np.zeros(len(self.prompts), dtype=np.float32)
+        for prompts, w in weights.items():
+            for prompt in prompts if isinstance(prompts, tuple) else (prompts,):
+                v[self.prompts.index(prompt)] = w
+        self.image_vector = v / np.linalg.norm(v)
 
 
 @pytest.fixture
-def transport():
-    return Transport()
+def embedder():
+    return FakeEmbedder()
 
 
 @pytest.fixture
-def analyzer(settings, transport):
-    client = anthropic.AsyncAnthropic(
-        api_key="test-key", max_retries=0,
-        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(transport)),
-    )
-    return ClaudeFoodAnalyzer(settings, client)
+async def analyzer(embedder):
+    a = ZeroShotFoodAnalyzer(embedder, FOODS)
+    await a.analyze_ready()
+    return a
 
 
-async def code_of(analyzer) -> str:
+def food_prompt(key):
+    """All phrasings of one dish; the fake image vector points at each of them."""
+    return tuple(t.format(key) for t in PROMPT_TEMPLATES)
+
+
+async def test_top_food_returns_catalog_nutrition(analyzer, embedder):
+    embedder.point_at({food_prompt("kaprao"): 1.0})
+    r = await analyzer.analyze(b"jpeg")
+    assert r.is_food and r.food_name_th == "ข้าวกะเพราไก่ไข่ดาว" and r.food_name_en.startswith("Basil")
+    assert (r.portion_description_th, r.portion_grams) == ("1 จาน", 400)
+    assert (r.calories_kcal, r.protein_g, r.carbs_g, r.fat_g) == (620, 30, 70, 24)
+    assert r.confidence > 0.95
+
+
+async def test_uncertain_between_two_foods_gives_split_confidence(analyzer, embedder):
+    embedder.point_at({food_prompt("kaprao"): 1.0, food_prompt("somtam"): 1.0})
+    r = await analyzer.analyze(b"jpeg")
+    assert r.is_food and 0.4 < r.confidence < 0.6
+
+
+async def test_non_food_top_label_means_not_food(analyzer, embedder):
+    embedder.point_at({NON_FOOD_PROMPTS[0]: 1.0})
+    r = await analyzer.analyze(b"jpeg")
+    assert r.is_food is False and r.calories_kcal == 0
+
+
+async def test_zero_calorie_item_is_still_food(analyzer, embedder):
+    embedder.point_at({food_prompt("water"): 1.0})
+    r = await analyzer.analyze(b"jpeg")
+    assert r.is_food and r.food_name_th == "น้ำเปล่า" and r.calories_kcal == 0
+
+
+async def test_model_load_failure_maps_to_ai_unavailable():
+    a = ZeroShotFoodAnalyzer(FakeEmbedder(fail_load=True), FOODS)
     with pytest.raises(ApiError) as e:
-        await analyzer.analyze(b"x")
-    return e.value.code
+        await a.analyze(b"jpeg")
+    assert e.value.code == "ai_unavailable" and e.value.status_code == 503
 
 
-async def test_returns_analysis_and_sends_image(analyzer, transport, sample):
-    transport.reply = (200, message(text(sample.model_dump())))
-    assert await analyzer.analyze(b"jpegbytes") == sample
-    body = transport.body
-    assert body["model"] == "claude-opus-5-5"
-    assert body["output_config"]["effort"] == "medium"
-    fmt = body["output_config"]["format"]
-    assert fmt["type"] == "json_schema" and fmt["schema"]["additionalProperties"] is False
-    assert set(fmt["schema"]["required"]) == set(sample.model_dump())
-    assert body["fallbacks"] == "default"
-    assert "server-side-fallback-2026-07-01" in transport.requests[-1].headers["anthropic-beta"]
-    assert "thinking" not in body and "temperature" not in body
-    img = body["messages"][0]["content"][0]
-    assert img["type"] == "image" and img["source"]["media_type"] == "image/jpeg"
-    assert img["source"]["data"] == "anBlZ2J5dGVz"  # base64("jpegbytes")
+async def test_model_loaded_once(embedder):
+    a = ZeroShotFoodAnalyzer(embedder, FOODS)
+    await a.analyze_ready()
+    embedder.point_at({food_prompt("somtam"): 1.0})
+    await a.analyze(b"x")
+    await a.analyze(b"x")
+    assert embedder.loads == 1
 
 
-async def test_confidence_clamped(analyzer, transport, sample):
-    transport.reply = (200, message(text({**sample.model_dump(), "confidence": 1.4})))
-    assert (await analyzer.analyze(b"x")).confidence == 1.0
-    transport.reply = (200, message(text({**sample.model_dump(), "confidence": -0.2})))
-    assert (await analyzer.analyze(b"x")).confidence == 0.0
+async def test_inference_error_maps_to_ai_error(analyzer, embedder):
+    def boom(_):
+        raise RuntimeError("onnx failed")
+
+    embedder.embed_image = boom
+    with pytest.raises(ApiError) as e:
+        await analyzer.analyze(b"jpeg")
+    assert e.value.code == "ai_error"
 
 
-async def test_negative_values_clamped_to_zero(analyzer, transport, sample):
-    bad = {**sample.model_dump(), "calories_kcal": -5, "protein_g": -1, "carbs_g": -2, "fat_g": -3, "portion_grams": -10}
-    transport.reply = (200, message(text(bad)))
-    r = await analyzer.analyze(b"x")
-    assert (r.calories_kcal, r.protein_g, r.carbs_g, r.fat_g, r.portion_grams) == (0, 0, 0, 0, 0)
-
-
-async def test_refusal_with_text_maps_to_ai_refused(analyzer, transport):
-    transport.reply = (200, message(text("I can't help with that."), "refusal"))
-    assert await code_of(analyzer) == "ai_refused"
-
-
-async def test_refusal_empty_maps_to_ai_refused(analyzer, transport):
-    transport.reply = (200, message([], "refusal"))
-    assert await code_of(analyzer) == "ai_refused"
-
-
-async def test_truncated_json_at_max_tokens_maps_to_ai_error(analyzer, transport):
-    transport.reply = (200, message(text('{"is_food": true, "food_name_th": "ข้าว'), "max_tokens"))
-    assert await code_of(analyzer) == "ai_error"
-
-
-async def test_invalid_json_maps_to_ai_error(analyzer, transport):
-    transport.reply = (200, message(text({"is_food": True})))
-    assert await code_of(analyzer) == "ai_error"
-
-
-async def test_timeout_maps_to_ai_timeout(analyzer, transport):
-    transport.reply = httpx2.ReadTimeout("slow")
-    assert await code_of(analyzer) == "ai_timeout"
-
-
-async def test_auth_error_maps_to_not_configured(analyzer, transport):
-    transport.reply = (401, {"type": "error", "error": {"type": "authentication_error", "message": "bad key"}})
-    assert await code_of(analyzer) == "ai_not_configured"
-
-
-async def test_missing_credentials_maps_to_not_configured(settings, transport, monkeypatch):
-    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("HOME", str(settings.db_path.parent))
-    client = anthropic.AsyncAnthropic(
-        max_retries=0, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(transport))
-    )
-    assert await code_of(ClaudeFoodAnalyzer(settings, client)) == "ai_not_configured"
-
-
-async def test_other_api_errors_map_to_ai_error(analyzer, transport):
-    transport.reply = httpx2.ConnectError("down")
-    assert await code_of(analyzer) == "ai_error"
-    transport.reply = (529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
-    assert await code_of(analyzer) == "ai_error"
+async def test_each_dish_is_described_several_ways(embedder):
+    await ZeroShotFoodAnalyzer(embedder, FOODS).analyze_ready()
+    assert len(PROMPT_TEMPLATES) >= 3
+    for key in ("kaprao", "somtam", "water"):
+        assert set(food_prompt(key)) <= set(embedder.prompts)
