@@ -1,0 +1,33 @@
+:root {
+  --color-primary: #2e7d32;
+  --color-primary-dark: #1b5e20;
+  --color-primary-soft: #e8f5e3;
+  --color-primary-softer: #f1f8ed;
+  --color-bg: #f4f9f1;
+  --color-surface: #ffffff;
+  --color-border: #e3eedc;
+  --color-text: #1f2a1f;
+  --color-text-muted: #5f6b5f;
+  --color-danger: #c62828;
+  --color-danger-soft: #fdecec;
+
+  --color-protein: #4caf50;
+  --color-carbs: #f5c518;
+  --color-fat: #f2646b;
+
+  --font-family: 'Prompt', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --radius-card: 20px;
+  --radius-inner: 14px;
+  --radius-pill: 999px;
+  --shadow-card: 0 6px 24px rgba(46, 125, 50, 0.07);
+  --shadow-button: 0 4px 12px rgba(46, 125, 50, 0.25);
+
+  --sidebar-width: 300px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+}
