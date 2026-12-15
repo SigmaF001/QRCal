@@ -1,12 +1,13 @@
 """CLIP (ViT-B/16) image and text embeddings with ONNX Runtime, CPU only.
 
 The ONNX export and tokenizer are fetched from the Hugging Face Hub on first use
-and cached (~600 MB). No GPU, PyTorch or API key is needed.
+and cached (~600 MB on disk). No GPU, PyTorch or API key is needed.
 """
 from __future__ import annotations
 
 import io
 import threading
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -36,32 +37,63 @@ def _normalize(v: np.ndarray) -> np.ndarray:
 
 
 class ClipModel:
-    def __init__(self, repo: str = DEFAULT_REPO, variant: str = "", local_files_only: bool = False):
+    """The image model is what the server needs per request; the text model only computes the
+    label embeddings once (and can be skipped entirely when they are cached)."""
+
+    def __init__(
+        self, repo: str = DEFAULT_REPO, variant: str = "", local_files_only: bool = False,
+        vision_path: Path | None = None, threads: int = 0,
+    ):
         self.repo = repo
+        self.vision_path = vision_path  # a local image-model file (e.g. from quantize_vision_model)
+        self.threads = threads  # 0 = ONNX Runtime decides; 1 suits tiny shared CPUs (free hosting)
         self.suffix = f"_{variant}" if variant else ""
+        self.name = f"{repo}{self.suffix}"
         self.local_files_only = local_files_only
         self._lock = threading.Lock()
         self._vision = self._text = self._tokenizer = None
 
-    def load(self) -> None:
+    def _fetch(self, name: str) -> str:
+        from huggingface_hub import hf_hub_download
+
+        return hf_hub_download(self.repo, name, local_files_only=self.local_files_only)
+
+    def _open(self, path: str):
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        if self.threads:
+            opts.intra_op_num_threads = self.threads
+            opts.inter_op_num_threads = 1
+        opts.log_severity_level = 3
+        opts.enable_cpu_mem_arena = False  # lower peak RAM (fits small free hosting instances)
+        return ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
+
+    def _session(self, name: str):
+        return self._open(self._fetch(name))
+
+    def load_image_model(self) -> None:
         with self._lock:
-            if self._vision is not None:
-                return
-            import onnxruntime as ort
-            from huggingface_hub import hf_hub_download
-            from tokenizers import Tokenizer
+            if self._vision is None:
+                if self.vision_path:
+                    self._vision = self._open(str(self.vision_path))
+                else:
+                    self._vision = self._session(f"onnx/vision_model{self.suffix}.onnx")
 
-            def fetch(name: str) -> str:
-                return hf_hub_download(self.repo, name, local_files_only=self.local_files_only)
+    def _load_text_model(self) -> None:
+        with self._lock:
+            if self._text is None:
+                from tokenizers import Tokenizer
 
-            opts = ort.SessionOptions()
-            opts.log_severity_level = 3
-            cpu = ["CPUExecutionProvider"]
-            self._tokenizer = Tokenizer.from_file(fetch("tokenizer.json"))
-            self._text = ort.InferenceSession(fetch(f"onnx/text_model{self.suffix}.onnx"), opts, providers=cpu)
-            self._vision = ort.InferenceSession(fetch(f"onnx/vision_model{self.suffix}.onnx"), opts, providers=cpu)
+                self._tokenizer = Tokenizer.from_file(self._fetch("tokenizer.json"))
+                self._text = self._session(f"onnx/text_model{self.suffix}.onnx")
+
+    def release_text_model(self) -> None:
+        with self._lock:
+            self._text = self._tokenizer = None
 
     def embed_texts(self, prompts: list[str]) -> np.ndarray:
+        self._load_text_model()
         rows = []
         for prompt in prompts:  # one at a time: no padding, so the EOS pooling is exact
             ids = np.array([self._tokenizer.encode(prompt).ids], dtype=np.int64)
@@ -71,3 +103,25 @@ class ClipModel:
     def embed_image(self, image_jpeg: bytes) -> np.ndarray:
         pixels = preprocess(Image.open(io.BytesIO(image_jpeg)))
         return _normalize(self._vision.run(None, {"pixel_values": pixels})[0][0])
+
+
+def quantize_vision_model(repo: str, dst: Path, local_files_only: bool = False) -> None:
+    """Write an 8-bit weight-only copy of the image model (~100 MB, ~165 MB RAM instead of ~430 MB).
+
+    Only the weights are int8 (MatMulNBits, blocks of 32); activations stay float32, so the
+    results are practically unchanged. Needs the `onnx` package; run at build time, not per request.
+    """
+    import onnx
+    from huggingface_hub import hf_hub_download
+    from onnxruntime.quantization.matmul_nbits_quantizer import (
+        DefaultWeightOnlyQuantConfig,
+        MatMulNBitsQuantizer,
+    )
+
+    src = hf_hub_download(repo, "onnx/vision_model.onnx", local_files_only=local_files_only)
+    config = DefaultWeightOnlyQuantConfig(block_size=32, is_symmetric=True, bits=8)
+    quantizer = MatMulNBitsQuantizer(onnx.load(src), algo_config=config)
+    quantizer.process()
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    quantizer.model.save_model_to_file(str(dst), False)

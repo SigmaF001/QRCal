@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from app.clip_model import IMAGE_MEAN, IMAGE_STD, ClipModel, preprocess
+from app.clip_model import DEFAULT_REPO, IMAGE_MEAN, IMAGE_STD, ClipModel, preprocess
 from app.food_catalog import FOODS
 from app.analyzer import ZeroShotFoodAnalyzer
 from app.config import BACKEND_DIR
@@ -32,7 +32,7 @@ def test_preprocess_normalizes_with_clip_stats():
 def _cached_model():
     try:
         model = ClipModel(local_files_only=True)
-        model.load()
+        model.load_image_model()
         return model
     except Exception:
         return None
@@ -66,3 +66,35 @@ async def test_real_model_on_mockup_photos(box, expected):
         assert result.is_food is False
     else:
         assert result.is_food and result.food_name_th == expected
+
+
+@pytest.mark.skipif(REAL is None, reason="CLIP model files not downloaded")
+def test_image_model_loads_without_text_model():
+    model = ClipModel(local_files_only=True)
+    model.load_image_model()
+    assert model._vision is not None and model._text is None
+    model.embed_texts(["a photo of rice"])  # text model loads on demand
+    model.release_text_model()
+    assert model._text is None
+
+
+@pytest.mark.skipif(REAL is None, reason="CLIP model files not downloaded")
+async def test_int8_weight_only_vision_model_keeps_accuracy(tmp_path):
+    from app.clip_model import quantize_vision_model
+
+    dst = tmp_path / "vision_int8.onnx"
+    quantize_vision_model(DEFAULT_REPO, dst, local_files_only=True)
+    assert dst.stat().st_size < 150_000_000  # ~100 MB instead of 345 MB
+
+    small = ClipModel(local_files_only=True, vision_path=dst)
+    analyzer = ZeroShotFoodAnalyzer(small, FOODS)
+    for box, expected in [((655, 405, 898, 670), "ข้าวกะเพราไก่ไข่ดาว"), ((1290, 870, 1475, 995), None)]:
+        r = await analyzer.analyze(_crop(box))
+        assert (r.food_name_th if r.is_food else None) == expected
+
+
+@pytest.mark.skipif(REAL is None, reason="CLIP model files not downloaded")
+def test_thread_count_is_applied():
+    model = ClipModel(local_files_only=True, threads=1)
+    model.load_image_model()
+    assert model._vision.get_session_options().intra_op_num_threads == 1

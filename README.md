@@ -1,14 +1,3 @@
----
-title: QRCal
-emoji: 🥗
-colorFrom: green
-colorTo: yellow
-sdk: docker
-app_port: 7860
-pinned: false
-short_description: AI วิเคราะห์ภาพอาหาร ประเมินแคลอรีและสารอาหาร
----
-
 # QRCal – AI Food Nutrition Analyzer
 
 เว็บไซต์วิเคราะห์ภาพถ่ายอาหารด้วย AI: ระบุชื่ออาหาร แคลอรี โปรตีน คาร์โบไฮเดรต และไขมัน (ต่อ 1 ที่มาตรฐาน)
@@ -62,41 +51,45 @@ cd frontend && npm test && npm run build
 | ตัวแปร | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
 | `QRCAL_CLIP_REPO` | `Xenova/clip-vit-base-patch16` | repo ของโมเดล CLIP (ONNX) บน Hugging Face |
-| `QRCAL_CLIP_VARIANT` | (ว่าง = ความละเอียดเต็ม) | `quantized` = โมเดลเล็ก ~150 MB สำหรับเครื่อง RAM น้อย |
+| `QRCAL_CLIP_VARIANT` | (ว่าง = ความละเอียดเต็ม) | ไฟล์รุ่นอื่นใน repo เช่น `quantized` — **ไม่แนะนำ** ทดสอบแล้วตอบผิดเยอะ ถ้า RAM น้อยให้ใช้ `QRCAL_VISION_MODEL` แทน |
+| `QRCAL_VISION_MODEL` | (ว่าง = ใช้โมเดลภาพเต็มจาก Hugging Face) | path ของโมเดลภาพแบบ 8-bit ที่ `python -m app.prepare_model` สร้างให้ — ใช้ RAM ~165 MB แทน ~430 MB ผลแทบไม่ต่าง |
+| `QRCAL_LABEL_CACHE` | `backend/data/label_embeddings.npz` | ไฟล์เก็บ embedding ของรายชื่ออาหาร ถ้ามีและตรงกับเมนู จะไม่ต้องโหลดโมเดลข้อความเลย (แก้ `food_catalog.py` แล้วระบบจะคำนวณใหม่เอง) |
+| `QRCAL_ONNX_THREADS` | `0` (อัตโนมัติ) | จำนวน thread ของโมเดล — ตั้ง `1` บนเครื่องที่ CPU น้อยมาก |
 | `QRCAL_DB_PATH` | `backend/data/qrcal.db` | ไฟล์ SQLite |
 | `QRCAL_UPLOAD_DIR` | `backend/data/uploads` | โฟลเดอร์เก็บรูป |
 | `QRCAL_CORS_ORIGINS` | `http://localhost:5173` | origin ที่อนุญาต (คั่นด้วย comma) |
 | `QRCAL_STATIC_DIR` | (ว่าง) | โฟลเดอร์ frontend ที่ build แล้ว — ถ้าตั้งไว้ backend จะเสิร์ฟหน้าเว็บด้วย (ใช้ใน Docker) |
 
-## Deploy ฟรีบน Hugging Face Spaces (Docker)
+## Deploy ฟรีบน Render
 
-ไฟล์ [`Dockerfile`](Dockerfile) รวม frontend + backend เป็นบริการเดียวบนพอร์ต 7860 และดาวน์โหลดโมเดลไว้ตั้งแต่ตอน build
-(หัวไฟล์ README นี้คือค่าตั้งของ Space: `sdk: docker`, `app_port: 7860`)
+ไฟล์ [`Dockerfile`](Dockerfile) รวม frontend + backend เป็นบริการเดียว (ฟังพอร์ตจาก `$PORT` ที่ Render กำหนด)
+ตอน build จะดาวน์โหลด CLIP, ย่อโมเดลภาพเป็น 8-bit และคำนวณ embedding ของเมนูไว้ล่วงหน้า
+เพื่อให้รันได้ใน instance ฟรีของ Render (RAM 512 MB, CPU 0.1) — ทดสอบด้วย Docker ที่จำกัดสเปกเท่ากันแล้ว ใช้ RAM สูงสุด ~240 MB และตอบถูกเท่าโมเดลเต็ม
 
-1. สมัคร/ล็อกอิน <https://huggingface.co> แล้วไปที่ **New Space** → ตั้งชื่อ → เลือก **Docker** → template **Blank** → ฮาร์ดแวร์ **CPU basic (free)** → **Create Space**
-2. สร้าง access token ที่ *Settings → Access Tokens* (สิทธิ์ **Write**) — ใช้เป็นรหัสผ่านตอน `git push`
-3. push โค้ดขึ้น Space ด้วยสคริปต์ (แทน `<user>/<space>` ด้วยของคุณ — ใส่ username และใช้ token เป็นรหัสผ่าน):
+1. push โค้ดขึ้น GitHub (repo นี้: `SigmaF001/QRCal`)
+2. สมัคร/ล็อกอิน <https://render.com> ด้วยบัญชี GitHub
+3. เลือกอย่างใดอย่างหนึ่ง:
+   - **Blueprint** (ใช้ [`render.yaml`](render.yaml)): **New +** → **Blueprint** → เลือก repo → **Apply**
+   - **ตั้งเอง**: **New +** → **Web Service** → เลือก repo → Language **Docker** → Instance Type **Free** →
+     Health Check Path `/api/health` → **Deploy Web Service**
+4. รอ build ~10 นาที (ดูที่แท็บ *Logs*) แล้วเปิด `https://<ชื่อ service>.onrender.com`
 
-   ```bash
-   scripts/deploy-hf-space.sh <user>/<space>
-   ```
+หลังจากนี้ทุกครั้งที่ push ขึ้น branch `main` Render จะ build และ deploy ใหม่ให้อัตโนมัติ
 
-   สคริปต์จะส่งโค้ดที่ commit แล้วเป็น commit เดียว โดยตัดไฟล์รูปใน `docs/` ออก
-   (Hugging Face ไม่รับ `git push` ที่มีไฟล์ไบนารีตรงๆ และหน้าเว็บไม่ได้ใช้ไฟล์เหล่านั้น)
-
-4. รอ build ~5–10 นาที (ดูที่แท็บ *Logs*) แล้วเปิด `https://<user>-<space>.hf.space`
-
-ทดสอบ image บนเครื่องตัวเองก่อนได้:
+ทดสอบ image บนเครื่องตัวเองด้วยสเปกเดียวกับ Render ฟรี:
 
 ```bash
 docker build -t qrcal .
-docker run --rm -p 7860:7860 qrcal   # เปิด http://localhost:7860
+docker run --rm -p 10000:10000 --memory=512m --cpus=0.1 qrcal   # เปิด http://localhost:10000
 ```
 
 ข้อควรรู้ของแพ็กเกจฟรี:
-- **ประวัติและรูปจะหายเมื่อ Space รีสตาร์ท/build ใหม่** (เก็บใน `/tmp` เพราะไม่มีดิสก์ถาวร)
-- **ทุกคนที่เปิดลิงก์เห็นและลบประวัติเดียวกัน** เพราะยังไม่มีระบบล็อกอิน — ถ้าไม่อยากให้คนนอกเข้า ตั้ง Space เป็น *Private*
-- Space ที่ไม่มีคนใช้ ~48 ชม. จะหลับ การเปิดครั้งถัดไปต้องรอปลุกประมาณ 1 นาที
+- **ช้า**: CPU แค่ 0.1 core — วิเคราะห์รูปละประมาณ 10 วินาที และหลังเครื่องเปิดต้องรอโหลดโมเดลอีก ~1–2 นาที
+  (ระหว่างนั้นหน้าเว็บจะแจ้งว่าโมเดลยังไม่พร้อม)
+- **หลับเมื่อไม่มีคนใช้ 15 นาที**: การเปิดครั้งถัดไปต้องรอปลุก ~1 นาที แล้วรอโหลดโมเดลอีกรอบ
+- **ประวัติและรูปจะหายเมื่อเครื่องหลับ/รีสตาร์ท/deploy ใหม่** (เก็บใน `/tmp` เพราะแพ็กเกจฟรีไม่มีดิสก์ถาวร)
+- **ทุกคนที่เปิดลิงก์เห็นและลบประวัติเดียวกัน** เพราะยังไม่มีระบบล็อกอิน
+- ใช้ได้ 750 ชั่วโมงต่อเดือนต่อ workspace (พอสำหรับเปิดทั้งเดือน 1 service)
 
 ## หมายเหตุด้านความปลอดภัยและข้อจำกัด
 

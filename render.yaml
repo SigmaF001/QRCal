@@ -1,0 +1,10 @@
+# Render Blueprint — New + → Blueprint → pick this GitHub repo
+services:
+  - type: web
+    name: qrcal
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true

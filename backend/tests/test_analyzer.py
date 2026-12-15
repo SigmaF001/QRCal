@@ -20,15 +20,22 @@ class FakeEmbedder:
         self.prompts = []
         self.image_vector = None
         self.loads = 0
+        self.text_calls = 0
+        self.released = 0
+        self.name = "fake-clip"
 
-    def load(self):
+    def load_image_model(self):
         self.loads += 1
         if self.fail_load:
             raise OSError("model download failed")
 
     def embed_texts(self, prompts):
+        self.text_calls += 1
         self.prompts = list(prompts)
         return np.eye(len(prompts), dtype=np.float32)
+
+    def release_text_model(self):
+        self.released += 1
 
     def embed_image(self, image_jpeg):
         return self.image_vector
@@ -116,3 +123,67 @@ async def test_each_dish_is_described_several_ways(embedder):
     assert len(PROMPT_TEMPLATES) >= 3
     for key in ("kaprao", "somtam", "water"):
         assert set(food_prompt(key)) <= set(embedder.prompts)
+
+
+# --- label-embedding cache: lets the server skip the text model (saves ~370 MB RAM) ---
+
+def all_prompts():
+    return [t.format(f.prompt) for f in FOODS for t in PROMPT_TEMPLATES] + list(NON_FOOD_PROMPTS)
+
+
+async def test_cache_miss_computes_and_writes_cache(tmp_path, embedder):
+    cache = tmp_path / "labels.npz"
+    await ZeroShotFoodAnalyzer(embedder, FOODS, cache_path=cache).analyze_ready()
+    assert embedder.text_calls == 1
+    assert cache.exists()
+
+
+async def test_text_model_released_after_computing_labels(embedder):
+    await ZeroShotFoodAnalyzer(embedder, FOODS).analyze_ready()
+    assert embedder.released == 1
+
+
+async def test_cache_hit_skips_text_model_and_classifies_the_same(tmp_path, embedder):
+    cache = tmp_path / "labels.npz"
+    await ZeroShotFoodAnalyzer(embedder, FOODS, cache_path=cache).analyze_ready()
+
+    fresh = FakeEmbedder()
+    fresh.prompts = all_prompts()  # so point_at can build the image vector
+    a = ZeroShotFoodAnalyzer(fresh, FOODS, cache_path=cache)
+    fresh.point_at({food_prompt("somtam"): 1.0})
+    r = await a.analyze(b"jpeg")
+    assert fresh.text_calls == 0 and fresh.loads == 1
+    assert r.food_name_th == "ส้มตำไทย" and r.confidence > 0.95
+
+
+async def test_cache_for_other_catalog_is_ignored(tmp_path, embedder):
+    cache = tmp_path / "labels.npz"
+    await ZeroShotFoodAnalyzer(embedder, FOODS[:2], cache_path=cache).analyze_ready()
+    fresh = FakeEmbedder()
+    await ZeroShotFoodAnalyzer(fresh, FOODS, cache_path=cache).analyze_ready()
+    assert fresh.text_calls == 1  # recomputed: the cached labels were for a different menu
+
+
+async def test_cache_for_other_model_is_ignored(tmp_path, embedder):
+    cache = tmp_path / "labels.npz"
+    await ZeroShotFoodAnalyzer(embedder, FOODS, cache_path=cache).analyze_ready()
+    fresh = FakeEmbedder()
+    fresh.name = "another-model"
+    await ZeroShotFoodAnalyzer(fresh, FOODS, cache_path=cache).analyze_ready()
+    assert fresh.text_calls == 1
+
+
+async def test_corrupt_cache_is_recomputed(tmp_path, embedder):
+    cache = tmp_path / "labels.npz"
+    cache.write_bytes(b"not a numpy file")
+    await ZeroShotFoodAnalyzer(embedder, FOODS, cache_path=cache).analyze_ready()
+    assert embedder.text_calls == 1
+
+
+async def test_unwritable_cache_does_not_break_analysis(tmp_path, embedder):
+    cache = tmp_path / "missing-dir" / "sub" / "labels.npz"
+    (tmp_path / "missing-dir").write_text("a file, not a directory")
+    a = ZeroShotFoodAnalyzer(embedder, FOODS, cache_path=cache)
+    await a.analyze_ready()
+    embedder.point_at({food_prompt("kaprao"): 1.0})
+    assert (await a.analyze(b"x")).food_name_th == "ข้าวกะเพราไก่ไข่ดาว"

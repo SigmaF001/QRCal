@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import threading
+from pathlib import Path
 from typing import Protocol, Sequence
 
 import numpy as np
@@ -28,8 +31,11 @@ class FoodAnalyzer(Protocol):
 
 
 class Embedder(Protocol):
-    def load(self) -> None: ...
-    def embed_texts(self, prompts: list[str]) -> np.ndarray: ...
+    name: str  # identifies the model, so cached label embeddings are not reused across models
+
+    def load_image_model(self) -> None: ...
+    def embed_texts(self, prompts: list[str]) -> np.ndarray: ...  # loads the text model if needed
+    def release_text_model(self) -> None: ...
     def embed_image(self, image_jpeg: bytes) -> np.ndarray: ...
 
 
@@ -47,21 +53,56 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 class ZeroShotFoodAnalyzer:
-    def __init__(self, embedder: Embedder, foods: Sequence[FoodItem]):
+    def __init__(self, embedder: Embedder, foods: Sequence[FoodItem], cache_path: Path | None = None):
         self.embedder = embedder
         self.foods = tuple(foods)
+        self.cache_path = cache_path
         self._text_embeds: np.ndarray | None = None
         self._lock = threading.Lock()
+
+    def _prompts(self) -> tuple[list[str], str]:
+        prompts = [t.format(f.prompt) for f in self.foods for t in PROMPT_TEMPLATES] + list(NON_FOOD_PROMPTS)
+        key_src = json.dumps([getattr(self.embedder, "name", ""), PROMPT_TEMPLATES, prompts], ensure_ascii=False)
+        return prompts, hashlib.sha256(key_src.encode()).hexdigest()
+
+    def _read_cache(self, key: str) -> np.ndarray | None:
+        if not self.cache_path or not self.cache_path.is_file():
+            return None
+        try:
+            with np.load(self.cache_path) as data:
+                if str(data["key"]) == key:
+                    return data["embeds"]
+        except Exception:
+            log.warning("Ignoring unreadable label cache %s", self.cache_path)
+        return None
+
+    def _write_cache(self, key: str, embeds: np.ndarray) -> None:
+        if not self.cache_path:
+            return
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.cache_path, "wb") as f:
+                np.savez(f, key=np.array(key), embeds=embeds)
+        except OSError:
+            log.warning("Could not write label cache %s", self.cache_path)
+
+    def _compute_labels(self, prompts: list[str]) -> np.ndarray:
+        n_food = len(self.foods) * len(PROMPT_TEMPLATES)
+        embeds = self.embedder.embed_texts(prompts)
+        self.embedder.release_text_model()  # only needed once; frees its memory
+        food = _unit(embeds[:n_food].reshape(len(self.foods), len(PROMPT_TEMPLATES), -1).mean(axis=1))
+        return np.vstack([food, embeds[n_food:]])
 
     def _ensure_ready(self) -> np.ndarray:
         with self._lock:
             if self._text_embeds is None:
-                self.embedder.load()
-                k = len(PROMPT_TEMPLATES)
-                prompts = [t.format(f.prompt) for f in self.foods for t in PROMPT_TEMPLATES]
-                embeds = self.embedder.embed_texts(prompts + list(NON_FOOD_PROMPTS))
-                food = _unit(embeds[: len(prompts)].reshape(len(self.foods), k, -1).mean(axis=1))
-                self._text_embeds = np.vstack([food, embeds[len(prompts):]])
+                self.embedder.load_image_model()
+                prompts, key = self._prompts()
+                embeds = self._read_cache(key)
+                if embeds is None:
+                    embeds = self._compute_labels(prompts)
+                    self._write_cache(key, embeds)
+                self._text_embeds = embeds
             return self._text_embeds
 
     async def analyze_ready(self) -> None:

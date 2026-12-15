@@ -45,7 +45,12 @@ def create_app(settings: Settings | None = None, analyzer: FoodAnalyzer | None =
     app.state.settings = settings
     app.state.repo = repo
     app.state.analyzer = analyzer or ZeroShotFoodAnalyzer(
-        ClipModel(settings.clip_repo, settings.clip_variant), FOODS
+        ClipModel(
+            settings.clip_repo, settings.clip_variant,
+            vision_path=settings.vision_model, threads=settings.onnx_threads,
+        ),
+        FOODS,
+        settings.label_cache,
     )
 
     app.add_middleware(
